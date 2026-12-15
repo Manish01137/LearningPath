@@ -63,7 +63,9 @@ def remote_spec(name: str, url: str, composio_api_key: str = "") -> ServerSpec:
     host = (urlparse(url).hostname or "").lower()
     headers = {}
     if composio_api_key and (host == "composio.dev" or host.endswith(".composio.dev")):
-        headers["x-api-key"] = composio_api_key.strip()
+        key = composio_api_key.strip()
+        headers["x-consumer-api-key"] = key  # connect.composio.dev/mcp
+        headers["x-api-key"] = key  # older Composio MCP URLs
     return ServerSpec(name=name, url=url, headers=headers)
 
 

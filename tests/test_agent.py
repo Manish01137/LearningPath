@@ -106,7 +106,8 @@ def test_http_mode_server():
 
 
 def test_composio_header_only_for_composio_hosts():
-    assert remote_spec("y", "https://backend.composio.dev/v3/mcp/x/mcp?user_id=1", "k").headers == {"x-api-key": "k"}
+    assert remote_spec("y", "https://backend.composio.dev/v3/mcp/x/mcp?user_id=1", "k").headers == {"x-consumer-api-key": "k", "x-api-key": "k"}
+    assert remote_spec("y", "https://connect.composio.dev/mcp", "k").headers["x-consumer-api-key"] == "k"
     assert remote_spec("y", "https://evil-composio.dev.example.com/mcp", "k").headers == {}
 
 
