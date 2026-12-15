@@ -89,6 +89,9 @@ if generate:
                 status.write(f"✅ Connected to **{event['server']}** MCP server ({event['tools']} tools)")
             elif kind == "connect_error":
                 status.write(f"⚠️ Could not connect to **{event['server']}**: {event['error']}")
+            elif kind == "retry":
+                status.write(f"⏳ Gemini is busy (HTTP {event['status']}). Retry {event['attempt']} of {event['of']} "
+                             f"in {event['wait']} s...")
             elif kind == "tool_call":
                 status.write(f"🔧 Round {event['round']}: calling `{event['tool']}`")
             elif kind == "tool_result":
@@ -104,6 +107,9 @@ if generate:
         except Exception as exc:
             status.update(label="Something went wrong", state="error")
             st.error(f"{type(exc).__name__}: {exc}")
+            if getattr(exc, "code", None) in (429, 503):
+                st.info("Gemini was still busy after several retries. Wait a minute and click Generate again, "
+                        "or try another model name in the sidebar.")
         else:
             status.update(label=f"Done: {len(result.tool_log)} MCP tool calls", state="complete", expanded=False)
             st.subheader("Your learning path")

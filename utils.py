@@ -7,8 +7,10 @@ Flow:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import random
 import re
 import sys
 from contextlib import AsyncExitStack
@@ -244,13 +246,24 @@ class ModelTurn:
     raw_content: Any = None  # provider message to append to the history
 
 
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
 class GeminiModel:
-    def __init__(self, api_key: str, model: str):
+    """Gemini behind the small start / next_turn / add_tool_results interface.
+
+    Busy or rate-limited answers (429, 5xx) are retried with a growing wait,
+    because Gemini often says "high demand, try again later" for a few seconds.
+    """
+
+    def __init__(self, api_key: str, model: str, retry_delays: tuple[float, ...] = (3, 8, 20)):
         from google import genai  # imported here so tests do not need a key
 
         self._genai = genai
         self.client = genai.Client(api_key=api_key)
         self.model = model
+        self.retry_delays = retry_delays
+        self.on_event: EventCallback = lambda e: None
 
     def _types(self):
         from google.genai import types
@@ -275,10 +288,31 @@ class GeminiModel:
         )
         self._contents = [types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)])]
 
+    async def _generate(self):
+        from google.genai import errors
+
+        attempt = 0
+        while True:
+            try:
+                return await self.client.aio.models.generate_content(
+                    model=self.model, contents=self._contents, config=self._config
+                )
+            except errors.APIError as exc:
+                if exc.code not in RETRYABLE_STATUS or attempt >= len(self.retry_delays):
+                    raise
+                wait = self.retry_delays[attempt] + random.uniform(0, 1)
+                attempt += 1
+                self.on_event({
+                    "type": "retry",
+                    "attempt": attempt,
+                    "of": len(self.retry_delays),
+                    "status": exc.code,
+                    "wait": round(wait, 1),
+                })
+                await asyncio.sleep(wait)
+
     async def next_turn(self) -> ModelTurn:
-        resp = await self.client.aio.models.generate_content(
-            model=self.model, contents=self._contents, config=self._config
-        )
+        resp = await self._generate()
         candidate = resp.candidates[0] if resp.candidates else None
         content = candidate.content if candidate else None
         if content is not None:
@@ -333,6 +367,8 @@ async def run_agent(
     """Connect to the MCP servers, let the model call tools, return the final Markdown."""
     on_event = on_event or (lambda e: None)
     tool_log: list[dict] = []
+    if hasattr(model, "on_event"):
+        model.on_event = on_event  # lets the UI show "Gemini busy, retrying"
 
     specs = merge_same_url(specs)
     async with MCPToolbox(specs, on_event=on_event) as box:

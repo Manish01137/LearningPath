@@ -197,3 +197,60 @@ def test_http_error_is_unwrapped_from_exception_group():
     msg = errors["youtube"]
     assert "ExceptionGroup" not in msg
     assert "401" in msg or "invalid consumer key" in msg, msg
+
+
+def test_gemini_retries_busy_errors_then_succeeds():
+    from google.genai import errors, types
+
+    from utils import GeminiModel
+
+    model = GeminiModel(api_key="dummy-key-for-test", model="gemini-3.5-flash-lite", retry_delays=(0, 0, 0))
+    model.start("system", "goal", {})
+    calls = {"n": 0}
+    ok = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="done")]))]
+    )
+
+    async def fake_generate(**kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+        return ok
+
+    model.client.aio.models.generate_content = fake_generate
+    events = []
+    model.on_event = events.append
+    turn = asyncio.run(model.next_turn())
+    assert turn.text == "done"
+    assert calls["n"] == 3
+    assert [e["type"] for e in events] == ["retry", "retry"]
+
+
+def test_gemini_gives_up_after_retries_and_skips_client_errors():
+    from google.genai import errors
+
+    from utils import GeminiModel
+
+    model = GeminiModel(api_key="dummy-key-for-test", model="m", retry_delays=(0, 0))
+    model.start("system", "goal", {})
+    calls = {"n": 0}
+
+    async def always_busy(**kwargs):
+        calls["n"] += 1
+        raise errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}})
+
+    model.client.aio.models.generate_content = always_busy
+    with pytest.raises(errors.ServerError):
+        asyncio.run(model.next_turn())
+    assert calls["n"] == 3  # first try + 2 retries
+
+    calls["n"] = 0
+
+    async def bad_request(**kwargs):
+        calls["n"] += 1
+        raise errors.ClientError(400, {"error": {"code": 400, "message": "bad", "status": "INVALID_ARGUMENT"}})
+
+    model.client.aio.models.generate_content = bad_request
+    with pytest.raises(errors.ClientError):
+        asyncio.run(model.next_turn())
+    assert calls["n"] == 1  # no retry for a bad request
