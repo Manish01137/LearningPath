@@ -92,6 +92,8 @@ if generate:
             elif kind == "retry":
                 status.write(f"⏳ Gemini is busy (HTTP {event['status']}). Retry {event['attempt']} of {event['of']} "
                              f"in {event['wait']} s...")
+            elif kind == "nudge":
+                status.write("↪️ Gemini stopped early; asking it to finish: " + "; ".join(event["missing"]))
             elif kind == "tool_call":
                 status.write(f"🔧 Round {event['round']}: calling `{event['tool']}`")
             elif kind == "tool_result":

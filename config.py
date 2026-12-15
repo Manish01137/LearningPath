@@ -24,4 +24,4 @@ NOTION_MCP_URL = os.getenv("NOTION_MCP_URL", "")
 COMPOSIO_API_KEY = os.getenv("COMPOSIO_API_KEY", "")
 
 # Safety limit on how many tool-calling rounds the agent may take
-MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "12"))
+MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "15"))

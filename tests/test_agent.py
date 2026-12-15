@@ -254,3 +254,89 @@ def test_gemini_gives_up_after_retries_and_skips_client_errors():
     with pytest.raises(errors.ClientError):
         asyncio.run(model.next_turn())
     assert calls["n"] == 1  # no retry for a bad request
+
+
+def test_composio_search_result_is_compacted():
+    from utils import _result_to_dict
+
+    raw = {
+        "successful": True,
+        "data": {
+            "results": [{"index": 1, "use_case": "search youtube", "primary_tool_slugs": ["YOUTUBE_SEARCH_YOU_TUBE"],
+                         "related_tool_slugs": ["YOUTUBE_LIST_CAPTION_TRACK"]}],
+            "tool_schemas": {"YOUTUBE_SEARCH_YOU_TUBE": {"input_schema": {"properties": {"q": {"type": "string"}}}},
+                             "OTHER": {"big": "x" * 50000}},
+            "toolkit_connection_statuses": [{"toolkit": "youtube", "has_active_connection": True}],
+            "session": {"id": "sess-1"},
+        },
+    }
+
+    class R:
+        is_error = False
+        structured_content = None
+        content = [type("B", (), {"text": json.dumps(raw)})()]
+
+    out = _result_to_dict(R(), "COMPOSIO_SEARCH_TOOLS")
+    c = out["compact"]
+    assert c["session_id"] == "sess-1"
+    assert c["results"][0]["primary_tool_slugs"] == ["YOUTUBE_SEARCH_YOU_TUBE"]
+    assert "OTHER" not in c["tool_schemas"]
+    assert c["connections"]["youtube"]["has_active_connection"] is True
+    assert "COMPOSIO_MULTI_EXECUTE_TOOL" in c["next"]
+
+
+class StopsEarlyModel:
+    """Searches, then tries to stop. After the nudge it fetches videos and saves."""
+
+    def __init__(self):
+        self.round = 0
+        self.nudges = []
+
+    def start(self, system_prompt, user_prompt, tools):
+        self.tools = tools
+
+    def add_user_message(self, text):
+        self.nudges.append(text)
+
+    async def next_turn(self):
+        self.round += 1
+        if self.round == 1:
+            return ModelTurn("I will now search.", [])  # stops early, nothing done
+        if self.round == 2:
+            return ModelTurn("", [ToolCall("learning__save_learning_path",
+                                           {"title": "Py", "markdown": "# Py\nVideo: https://youtube.com/watch?v=x"})])
+        return ModelTurn("# Py\nDone", [])
+
+    def add_tool_results(self, results):
+        pass
+
+
+def test_agent_nudges_model_that_stops_before_saving(tmp_path, monkeypatch):
+    monkeypatch.setenv("LEARNING_PATH_OUTPUT_DIR", str(tmp_path))
+    model = StopsEarlyModel()
+    events = []
+    result = asyncio.run(run_agent("learn python", [ServerSpec(name="learning", local=True)], model,
+                                   "save_learning_path", on_event=events.append))
+    assert len(model.nudges) == 1
+    assert "save" in model.nudges[0]
+    assert result.learning_path.startswith("# Py")
+    assert any(e["type"] == "nudge" for e in events)
+
+
+def test_progress_counts_composio_youtube_and_drive_execution():
+    from utils import Progress, ToolRef
+
+    tools = {"composio__COMPOSIO_MULTI_EXECUTE_TOOL": ToolRef("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", "", {})}
+    p = Progress(tools)
+    assert p.missing() == ["find real YouTube videos with the YouTube tool",
+                           "save the finished learning path with the storage tool"]
+    ref = tools["composio__COMPOSIO_MULTI_EXECUTE_TOOL"]
+    p.record(ref, {"tools": [{"tool_slug": "YOUTUBE_SEARCH_YOU_TUBE", "arguments": {"q": "python"}}]},
+             {"text": '{"successful": true}'})
+    assert p.videos and not p.saved
+    p.record(ref, {"tools": [{"tool_slug": "GOOGLEDRIVE_CREATE_FILE_FROM_TEXT", "arguments": {}}]},
+             {"text": '{"successful": false, "error": "not connected"}'})
+    assert not p.saved  # a failed save does not count
+    p.record(ref, {"tools": [{"tool_slug": "GOOGLEDRIVE_CREATE_FILE_FROM_TEXT", "arguments": {}}]},
+             {"text": '{"successful": true}'})
+    assert p.saved and p.missing() == []

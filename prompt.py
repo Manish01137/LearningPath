@@ -24,19 +24,28 @@ How to work:
 
 Rules:
 - Call tools when they help; do not ask the user follow-up questions.
+- Do not reply with a final answer until videos are found and the path is saved.
 - If a tool fails, continue with what you have and say briefly what failed.
 - Keep the plan realistic for the time the user has.
 """
 
 
 COMPOSIO_HINT = """
-Composio tools:
-Some tools come from Composio Connect, which exposes meta-tools instead of app tools.
-- First call COMPOSIO_SEARCH_TOOLS to find the right tools, e.g. "search YouTube videos"
-  and "create a Google Drive file" (or "create a Notion page").
-- If you need the exact inputs, call COMPOSIO_GET_TOOL_SCHEMAS with the tool slugs.
-- Run the tools with COMPOSIO_MULTI_EXECUTE_TOOL.
-- If a tool says the app is not connected, say so in your answer and continue.
+Composio tools (follow these steps exactly; searching alone does nothing):
+1. Call COMPOSIO_SEARCH_TOOLS once with session {"generate_id": true} and two queries:
+   "search YouTube videos" and the storage task (e.g. "create a Google Docs or Google Drive
+   file from text", or "create a Notion page"). It returns tool slugs, their input schemas
+   and a session_id.
+2. Call COMPOSIO_MULTI_EXECUTE_TOOL with that session_id, sync_response_to_workbench=false and
+   tools=[{"tool_slug": "<YouTube search slug>", "arguments": {...}}] to get real videos
+   (one search per main topic is fine, all in one call).
+3. Write the learning path using the video titles and links from step 2.
+4. Call COMPOSIO_MULTI_EXECUTE_TOOL again with the storage slug and the learning path as the
+   file or page content.
+5. Only then reply with the full learning path in Markdown and say where it was saved.
+- Use only slugs that COMPOSIO_SEARCH_TOOLS returned, with arguments matching their schema.
+- If an app is not connected or saving fails, say so, and if a learning__save_learning_path
+  tool exists, save there instead.
 """
 
 
