@@ -95,3 +95,8 @@ They start the custom MCP server over stdio and HTTP, check the tool listing and
 1. Push this folder to a GitHub repo (`.env` is in `.gitignore`).
 2. On share.streamlit.io choose the repo, branch and `app.py`.
 3. Add secrets in the app's settings (same names as `.env.example`), or leave them empty and type them in the sidebar.
+
+## Also here: Project 2 (Gmail) without any API key
+`gmail-project/` has a no-code version of the cheat sheet's Gmail project that runs inside
+Cursor with Composio's MCP server (LinkedIn profile, then a cover letter sent by Gmail).
+See `gmail-project/README.md`.
