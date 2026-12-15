@@ -126,7 +126,7 @@ def test_gemini_declarations_build_from_real_schemas():
 
 def test_gemini_model_builds_request_without_network():
     from utils import GeminiModel, ToolRef
-    model = GeminiModel(api_key="dummy-key-for-test", model="gemini-2.5-flash")
+    model = GeminiModel(api_key="dummy-key-for-test", model="gemini-3.5-flash-lite")
     tools = {"learning__estimate_topic_hours": ToolRef("learning", "estimate_topic_hours", "Estimate hours",
                                                        {"type": "object", "properties": {"topics": {"type": "array", "items": {"type": "string"}}}})}
     model.start("system", "My learning goal: SQL", tools)
