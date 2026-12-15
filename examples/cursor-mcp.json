@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "learning-tools": {
+      "command": "python",
+      "args": ["/full/path/to/mcp-assignment/learning_tools_server.py"]
+    },
+    "youtube": {
+      "url": "PASTE_YOUR_COMPOSIO_YOUTUBE_MCP_URL"
+    }
+  }
+}
