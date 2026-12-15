@@ -106,7 +106,7 @@ def test_http_mode_server():
 
 
 def test_composio_header_only_for_composio_hosts():
-    assert remote_spec("y", "https://backend.composio.dev/v3/mcp/x/mcp?user_id=1", "k").headers == {"x-consumer-api-key": "k", "x-api-key": "k"}
+    assert remote_spec("y", "https://backend.composio.dev/v3/mcp/x/mcp?user_id=1", "k").headers == {"x-api-key": "k"}
     assert remote_spec("y", "https://connect.composio.dev/mcp", "k").headers["x-consumer-api-key"] == "k"
     assert remote_spec("y", "https://evil-composio.dev.example.com/mcp", "k").headers == {}
 
@@ -142,3 +142,58 @@ def test_streamlit_ui_validates_inputs():
     at.button[0].click().run()
     warnings = " ".join(w.value for w in at.warning)
     assert "Gemini API key" in warnings and "learning goal" in warnings
+
+
+def test_connect_composio_gets_only_consumer_header():
+    from utils import remote_spec
+
+    spec = remote_spec("youtube", "https://connect.composio.dev/mcp", "abc")
+    assert spec.headers == {"x-consumer-api-key": "abc"}
+    old = remote_spec("youtube", "https://backend.composio.dev/v3/mcp/x", "abc")
+    assert old.headers == {"x-api-key": "abc"}
+
+
+def test_same_url_connects_once_as_composio():
+    from utils import ServerSpec, merge_same_url, remote_spec
+
+    specs = [
+        remote_spec("youtube", "https://connect.composio.dev/mcp", "k"),
+        remote_spec("drive", "https://connect.composio.dev/mcp", "k"),
+        ServerSpec(name="learning", local=True),
+    ]
+    merged = merge_same_url(specs)
+    assert [s.name for s in merged] == ["composio", "learning"]
+    assert specs[0].name == "youtube"  # inputs are not changed
+
+
+def test_http_error_is_unwrapped_from_exception_group():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from utils import MCPToolbox, ServerSpec
+
+    class Deny(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(401)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"invalid consumer key"}')
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Deny)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/mcp"
+
+    async def go():
+        async with MCPToolbox([ServerSpec(name="youtube", url=url)]) as box:
+            return box.errors
+
+    try:
+        errors = asyncio.run(go())
+    finally:
+        srv.shutdown()
+    msg = errors["youtube"]
+    assert "ExceptionGroup" not in msg
+    assert "401" in msg or "invalid consumer key" in msg, msg

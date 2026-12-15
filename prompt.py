@@ -29,6 +29,17 @@ Rules:
 """
 
 
+COMPOSIO_HINT = """
+Composio tools:
+Some tools come from Composio Connect, which exposes meta-tools instead of app tools.
+- First call COMPOSIO_SEARCH_TOOLS to find the right tools, e.g. "search YouTube videos"
+  and "create a Google Drive file" (or "create a Notion page").
+- If you need the exact inputs, call COMPOSIO_GET_TOOL_SCHEMAS with the tool slugs.
+- Run the tools with COMPOSIO_MULTI_EXECUTE_TOOL.
+- If a tool says the app is not connected, say so in your answer and continue.
+"""
+
+
 def build_user_prompt(goal: str, storage: str) -> str:
     return (
         f"My learning goal: {goal.strip()}\n\n"

@@ -51,7 +51,9 @@ cp .env.example .env              # optional: fill in keys here instead of the s
 1. **Gemini API key:** Google AI Studio > Get API key > Create API key.
 2. **YouTube MCP URL** (required): Composio > New Server > YouTube > connect your Google account > copy the URL. It looks like `https://backend.composio.dev/v3/mcp/<id>/mcp?user_id=<id>`.
 3. **Google Drive or Notion MCP URL** (pick one): same steps, choosing Google Drive or Notion.
-4. **Composio API key** (needed for connect.composio.dev URLs): Composio > Settings > Sessions & API Key > Copy. Put it in COMPOSIO_API_KEY in .env or the sidebar. The app sends it (as x-consumer-api-key) only to composio.dev addresses.
+4. **Composio API key** (needed for connect.composio.dev URLs): Composio > Settings > Sessions & API Key > Copy. Put it in COMPOSIO_API_KEY in .env or the sidebar. The app sends it only to composio.dev addresses: as x-consumer-api-key for `https://connect.composio.dev/mcp`, and as x-api-key for older per-server URLs.
+
+   **Composio Connect (one URL for every app):** `https://connect.composio.dev/mcp` serves all the apps connected in your Composio account (YouTube, Google Drive, Notion). You can put the same URL in the YouTube and Drive boxes; the app connects once and labels it `composio`. Composio exposes meta-tools (COMPOSIO_SEARCH_TOOLS, COMPOSIO_MULTI_EXECUTE_TOOL and others), and the prompt tells Gemini how to use them. The two sandbox tools (remote workbench and bash) are left out. If a server can't connect, the app shows the real HTTP status and message.
 
 Pipedream or Smithery URLs work the same way. Paste them in the same fields.
 

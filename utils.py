@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
@@ -21,7 +21,7 @@ import httpx2
 from mcp import Client, StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
 
-from prompt import SYSTEM_PROMPT, build_user_prompt
+from prompt import COMPOSIO_HINT, SYSTEM_PROMPT, build_user_prompt
 
 EventCallback = Callable[[dict], None]
 
@@ -64,9 +64,69 @@ def remote_spec(name: str, url: str, composio_api_key: str = "") -> ServerSpec:
     headers = {}
     if composio_api_key and (host == "composio.dev" or host.endswith(".composio.dev")):
         key = composio_api_key.strip()
-        headers["x-consumer-api-key"] = key  # connect.composio.dev/mcp
-        headers["x-api-key"] = key  # older Composio MCP URLs
+        if host == "connect.composio.dev":
+            headers["x-consumer-api-key"] = key  # Composio Connect (consumer key)
+        else:
+            headers["x-api-key"] = key  # older per-server Composio MCP URLs (project key)
     return ServerSpec(name=name, url=url, headers=headers)
+
+
+def merge_same_url(specs: list[ServerSpec]) -> list[ServerSpec]:
+    """Connect once when two boxes hold the same URL (e.g. one Composio Connect URL).
+
+    Composio Connect serves every connected app (YouTube, Drive, ...) from one
+    endpoint, so opening it twice would only duplicate the same tools.
+    """
+    merged: list[ServerSpec] = []
+    seen: dict[tuple, ServerSpec] = {}
+    for spec in specs:
+        if spec.local or not spec.url:
+            merged.append(spec)
+            continue
+        key = (spec.url.rstrip("/"), tuple(sorted(spec.headers.items())))
+        if key in seen:
+            first = seen[key]
+            if "composio" in (urlparse(spec.url).hostname or ""):
+                first.name = "composio"
+            continue
+        copy = replace(spec, headers=dict(spec.headers))
+        seen[key] = copy
+        merged.append(copy)
+    return merged
+
+
+# Composio Connect sandbox tools that run arbitrary code; not needed here.
+SKIPPED_TOOLS = {"COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL"}
+
+
+def _http_error_text(status: int, body: str) -> str:
+    hint = ""
+    if status in (401, 403):
+        hint = " (the server refused the request: check the API key and that it is the right kind of key)"
+    elif status == 404:
+        hint = " (wrong URL)"
+    text = f"HTTP {status}{hint}"
+    return f"{text}: {body.strip()}" if body.strip() else text
+
+
+def describe_error(exc: BaseException) -> str:
+    """Readable error text. Unwraps ExceptionGroups (anyio TaskGroups) to the real cause."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is not None:
+        body = ""
+        try:
+            body = response.text[:300]
+        except Exception:
+            pass
+        return _http_error_text(status, body)
+    cause = exc.__cause__ or exc.__context__
+    text = f"{type(exc).__name__}: {exc}"
+    if cause is not None and not str(exc):
+        text += f" <- {type(cause).__name__}: {cause}"
+    return text[:500]
 
 
 class MCPToolbox:
@@ -78,6 +138,7 @@ class MCPToolbox:
         self.clients: dict[str, Client] = {}
         self.tools: dict[str, ToolRef] = {}   # gemini-safe name -> ToolRef
         self.errors: dict[str, str] = {}
+        self._http_errors: dict[str, str] = {}  # last HTTP error per server (status + body)
         self._stack = AsyncExitStack()
 
     async def __aenter__(self) -> "MCPToolbox":
@@ -87,6 +148,8 @@ class MCPToolbox:
                 self.clients[spec.name] = client
                 listed = await client.list_tools()
                 for tool in listed.tools:
+                    if tool.name in SKIPPED_TOOLS:
+                        continue
                     key = _gemini_safe_name(f"{spec.name}__{tool.name}")
                     self.tools[key] = ToolRef(
                         server=spec.name,
@@ -96,7 +159,10 @@ class MCPToolbox:
                     )
                 self.on_event({"type": "connected", "server": spec.name, "tools": len(listed.tools)})
             except Exception as exc:  # keep going with the servers that work
-                self.errors[spec.name] = f"{type(exc).__name__}: {exc}"
+                message = describe_error(exc)
+                if spec.name in self._http_errors:
+                    message = f"{self._http_errors[spec.name]} ({message})"
+                self.errors[spec.name] = message
                 self.on_event({"type": "connect_error", "server": spec.name, "error": self.errors[spec.name]})
         return self
 
@@ -111,7 +177,21 @@ class MCPToolbox:
             extra_env = {k: os.environ[k] for k in ("LEARNING_PATH_OUTPUT_DIR",) if k in os.environ}
             params = StdioServerParameters(command=sys.executable, args=[str(LOCAL_SERVER_SCRIPT)], env=extra_env)
             return Client(params, read_timeout_seconds=60)
-        http_client = httpx2.AsyncClient(headers=spec.headers, timeout=httpx2.Timeout(60.0, read=120.0))
+        async def remember_http_error(response) -> None:
+            # The MCP SDK turns HTTP errors into a generic message, so keep the real one.
+            if response.status_code >= 400:
+                body = ""
+                try:
+                    body = (await response.aread()).decode("utf-8", "replace")[:300]
+                except Exception:
+                    pass
+                self._http_errors[spec.name] = _http_error_text(response.status_code, body)
+
+        http_client = httpx2.AsyncClient(
+            headers=spec.headers,
+            timeout=httpx2.Timeout(60.0, read=120.0),
+            event_hooks={"response": [remember_http_error]},
+        )
         transport = streamable_http_client(spec.url, http_client=http_client)
         return Client(transport, read_timeout_seconds=120)
 
@@ -122,7 +202,7 @@ class MCPToolbox:
         try:
             result = await self.clients[ref.server].call_tool(ref.tool_name, args or {})
         except Exception as exc:
-            return {"error": f"{type(exc).__name__}: {exc}"}
+            return {"error": describe_error(exc)}
         return _result_to_dict(result)
 
 
@@ -254,13 +334,17 @@ async def run_agent(
     on_event = on_event or (lambda e: None)
     tool_log: list[dict] = []
 
+    specs = merge_same_url(specs)
     async with MCPToolbox(specs, on_event=on_event) as box:
         if not box.tools:
             raise RuntimeError(
                 "No MCP tools are available. Check your MCP URLs. Errors: "
                 + json.dumps(box.errors)
             )
-        model.start(SYSTEM_PROMPT.format(storage=storage_label), build_user_prompt(goal, storage_label), box.tools)
+        system_prompt = SYSTEM_PROMPT.format(storage=storage_label)
+        if any(ref.tool_name.startswith("COMPOSIO_") for ref in box.tools.values()):
+            system_prompt += COMPOSIO_HINT
+        model.start(system_prompt, build_user_prompt(goal, storage_label), box.tools)
 
         final_text = ""
         for round_no in range(1, max_rounds + 1):
